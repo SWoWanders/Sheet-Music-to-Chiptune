@@ -1,0 +1,9 @@
+{
+  "appId": "io.github.swowanders.sheetmusictochiptune",
+  "appName": "PolyChip Maestro",
+  "webDir": "www",
+  "backgroundColor": "#0A0A0A",
+  "android": {
+    "allowMixedContent": false
+  }
+}
