@@ -33,7 +33,7 @@ import java.util.HashMap;
 //  2. Games run fullscreen with the screen kept awake (IMMERSIVE).
 public class MainActivity extends BridgeActivity {
     static final boolean IMMERSIVE = false;
-    static final String FOLDER = "PolyChip Maestro";
+    static final String FOLDER = "Scoresmith";
     private final HashMap<String, File> parts = new HashMap<>();
 
     @Override

@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>PolyChip Maestro v10</title>
+    <title>Scoresmith — Sheet Music to Chiptune</title>
     <style>
         :root {
             --neon: #00ff41; --bg: #0a0a0a; --dim: #0b6b2a; --err: #ff3333;
@@ -85,14 +85,36 @@
 <body>
 
 <div class="terminal">
-    <h2>PolyChip Maestro v10</h2>
-    <div class="sub">SHEET MUSIC → CHIPTUNE · CODE-ONLY READER · NO AI · NO API KEY · RUNS ON YOUR DEVICE</div>
+    <h2>SCORESMITH</h2>
+    <div class="sub">SHEET MUSIC → CHIPTUNE · FREE · NO API KEY · RUNS ON YOUR OWN DEVICE · (FORMERLY POLYCHIP MAESTRO)</div>
 
     <div class="grid">
         <div class="panel">
             <label class="cap">[1. SCAN SHEET MUSIC]</label>
             <input type="file" id="file-input" accept="image/*,.pdf,application/pdf">
             <div id="pdf-pages" class="page-indicator" style="display:none;"></div>
+            <div style="margin:6px 0;">READER
+                <select id="opt-reader" onchange="readerChanged()">
+                    <option value="builtin">Built-in reader · no AI · any device · offline</option>
+                    <option value="accurate">Accurate mode · rokot-omr-2b in LM Studio on this computer</option>
+                </select>
+            </div>
+            <div id="acc-settings" style="display:none;font-size:0.8em;border:1px dashed #2a6;padding:6px 8px;margin-bottom:8px;">
+                <div class="row2">
+                    <div>LM STUDIO SERVER <input type="text" id="acc-url" value="http://localhost:1234" onchange="accSettingChanged()" autocomplete="off"></div>
+                    <div>MODEL <input type="text" id="acc-model" value="rokot-omr-2b" onchange="accSettingChanged()" autocomplete="off"></div>
+                </div>
+                <button class="ghost" onclick="testAccurate()" style="font-size:0.9em;">TEST CONNECTION</button>
+                <details class="hint"><summary>One-time setup (free, about 10 minutes)</summary>
+                    <ol style="margin:6px 0 0 18px;padding:0;line-height:1.5;">
+                        <li>Install LM Studio (free) from lmstudio.ai on this computer.</li>
+                        <li>In its Discover tab, search <b>rokotmidi/rokot-omr-2b</b> and download the Q8_0 version (about 2.6 GB with its vision part).</li>
+                        <li>Open the Developer tab, load the model, switch on <b>Enable CORS</b>, then <b>Start Server</b>.</li>
+                        <li>Press TEST CONNECTION here. If the browser asks to allow access to devices on your local network, allow it.</li>
+                    </ol>
+                    Works on the computer that runs LM Studio (browser or the Windows app). The model reads one line of music at a time, so a full page takes a little while. Its licence (CC BY-NC 4.0) allows free, non-commercial use.
+                </details>
+            </div>
             <div class="row2">
                 <div>STAVES
                     <select id="opt-mode">
@@ -142,6 +164,7 @@
             </select>
             <div style="font-size:0.7em;">TEMPO SCALE ×<span id="ts-val">1.0</span> <input type="range" id="tempo-scale" min="0.25" max="3.0" step="0.05" value="1.0"></div>
             <div style="font-size:0.7em;">VOLUME <input type="range" id="master-vol" min="10" max="100" step="1" value="70"></div>
+            <div style="font-size:0.7em;">REVERB <span id="rv-val">20%</span> <input type="range" id="reverb" min="0" max="100" step="1" value="20"></div>
             <div style="font-size:0.7em;"><label><input type="checkbox" id="follow" checked style="width:auto;margin:0 6px 0 0;">Highlight notes on the sheet while playing</label></div>
             <div class="stats">
                 NOTES: <span id="note-count">0</span> |
@@ -1605,6 +1628,8 @@ async function readPage(i) {
     });
     p.model = model;
     p.grayCanvas = null;
+    p.accurate = null; p.accBoxes = null;
+    if (accurateOn()) await accurateReadPage(i);
     sysLog(`Page ${i + 1} read in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
 }
 async function scanCurrent() {
@@ -1616,9 +1641,9 @@ async function scanCurrent() {
         updateProgress(90);
         undoStack = [];
         regenerate();
-        if (!editMode) toggleEdit();
+        if (!editMode && !accurateOn()) toggleEdit();
         showPage(curPage);
-    } catch (e) { sysLog('ERROR: ' + e.message, true); }
+    } catch (e) { sysLog('ERROR: ' + (accurateOn() ? accHelp(e) : e.message), true); }
     finally { btn.disabled = false; updateProgress(100); }
 }
 async function scanAllPages() {
@@ -1627,7 +1652,7 @@ async function scanAllPages() {
         for (let i = 0; i < pages.length; i++) {
             updateProgress(5 + 90 * i / pages.length);
             curPage = i; markPageButtons();
-            try { await readPage(i); } catch (e) { sysLog(`Page ${i + 1}: ${e.message}`, true); }
+            try { await readPage(i); } catch (e) { sysLog(`Page ${i + 1}: ${accurateOn() ? accHelp(e) : e.message}`, true); }
         }
         undoStack = [];
         regenerate();
@@ -1638,6 +1663,16 @@ async function scanAllPages() {
 function regenerate() {
     const models = pages.map(p => p.model).filter(Boolean);
     if (!models.length) return;
+    if (accurateOn() && pages.some(p => p.accurate)) {
+        const list = pages.flatMap(p => p.accurate || []);
+        const j = joinSystems(list, { title: sourceName, tempo: +$('opt-tempo').value || 100 });
+        lastGen = null;
+        $('abc-input').value = j.abc;
+        const parsed = Music.parseABC(j.abc);
+        showStats(parsed);
+        sysLog(`Accurate mode: ${list.length} line(s) joined · ${j.nV} voice(s) · tempo ${j.detectedQ ? 'detected ' + j.detectedQ : 'from TEMPO box'}. Fix anything in the ABC box below.`);
+        return;
+    }
     const gen = Music.generateABC(models, {
         title: sourceName, mode: $('opt-mode').value,
         key: $('opt-key').value === 'auto' ? 'auto' : +$('opt-key').value,
@@ -1748,6 +1783,7 @@ function staffOf(m, idx) { return m.staves[idx]; }
 function headY(m, it, h) { return OMR.yOfStep(staffOf(m, it.staff), h.cx, h.step); }
 
 function drawOverlay(p, S) {
+    if (p.accBoxes && accurateOn()) { drawAccurateBoxes(p, S); return; }
     const m = p.model;
     const d = m.d * S;
     vctx.lineWidth = Math.max(1, d * 0.12);
@@ -1856,6 +1892,9 @@ function toggleCrop() {
     fitZoom(); drawViewer();
 }
 function toggleEdit() {
+    if (!editMode && accurateOn() && pages[curPage] && pages[curPage].accurate) {
+        sysLog('In accurate mode, fix notes in the ABC box below. The tap-to-fix marks belong to the built-in reader.', true); return;
+    }
     editMode = !editMode;
     $('edit-btn').classList.toggle('mode-on', editMode);
     $('edit-bar').style.display = editMode ? 'block' : 'none';
@@ -2006,7 +2045,7 @@ async function ensureAudio() {
         audioCtx = new (window.AudioContext || window.webkitAudioContext)();
         masterGain = audioCtx.createGain();
         analyzer = audioCtx.createAnalyser(); analyzer.fftSize = 2048;
-        masterGain.connect(analyzer); analyzer.connect(audioCtx.destination);
+        masterGain.connect(analyzer); reverbWetNode = attachReverb(audioCtx, masterGain, analyzer); analyzer.connect(audioCtx.destination);
         drawVisualizer();
     }
     if (audioCtx.state === 'suspended') await audioCtx.resume();
@@ -2142,7 +2181,7 @@ async function toggleRecord() {
     const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'].find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t));
     if (!mime) { sysLog('Recording not supported here — use SAVE WAV instead', true); return; }
     recordingDestination = audioCtx.createMediaStreamDestination();
-    masterGain.connect(recordingDestination);
+    analyzer.connect(recordingDestination);
     mediaRecorder = new MediaRecorder(recordingDestination.stream, { mimeType: mime, audioBitsPerSecond: 192000 });
     recordedChunks = [];
     mediaRecorder.ondataavailable = e => { if (e.data && e.data.size) recordedChunks.push(e.data); };
@@ -2159,19 +2198,19 @@ function stopRecording() {
     $('record-btn').classList.remove('recording'); $('record-btn').textContent = '⏺ RECORD';
 }
 function finalizeRecording() {
-    try { masterGain.disconnect(recordingDestination); } catch (e) {}
+    try { analyzer.disconnect(recordingDestination); } catch (e) {}
     recordingDestination = null;
     if (!recordedChunks.length) { sysLog('No audio recorded', true); return; }
     const blob = new Blob(recordedChunks, { type: mediaRecorder.mimeType });
     window.lastRecording = blob;
     const ext = blob.type.includes('ogg') ? 'ogg' : blob.type.includes('mp4') ? 'm4a' : 'webm';
     sysLog(`💾 RECORDED ${(blob.size / 1024).toFixed(0)}KB`);
-    downloadBlob(blob, `polychip_${Date.now()}.${ext}`);
+    downloadBlob(blob, `scoresmith_${Date.now()}.${ext}`);
 }
 function exportAudio() {
     if (!window.lastRecording) { sysLog('No recording yet. Press RECORD first, or use SAVE WAV.', true); return; }
     const ext = window.lastRecording.type.includes('ogg') ? 'ogg' : window.lastRecording.type.includes('mp4') ? 'm4a' : 'webm';
-    downloadBlob(window.lastRecording, `polychip_${Date.now()}.${ext}`);
+    downloadBlob(window.lastRecording, `scoresmith_${Date.now()}.${ext}`);
 }
 
 // ---------------------------------------------------------------- offline WAV render
@@ -2184,7 +2223,8 @@ async function renderWav() {
     const rate = 44100;
     const Off = window.OfflineAudioContext || window.webkitOfflineAudioContext;
     const ctx = new Off(1, Math.ceil(secs * rate), rate);
-    scheduleEvents(ctx, ctx.destination, parsed, { tempoScale, volume: (+$('master-vol').value || 70) / 100, wave: $('wave-type').value, t0: 0.05 });
+    const bus = ctx.createGain(); bus.connect(ctx.destination); attachReverb(ctx, bus, ctx.destination);
+    scheduleEvents(ctx, bus, parsed, { tempoScale, volume: (+$('master-vol').value || 70) / 100, wave: $('wave-type').value, t0: 0.05 });
     const buf = await ctx.startRendering();
     downloadBlob(audioBufferToWav(buf), `${safeName()}.wav`);
 }
@@ -2204,7 +2244,7 @@ function audioBufferToWav(buffer) {
 }
 
 // ---------------------------------------------------------------- downloads
-const safeName = () => (sourceName || 'polychip').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_') || 'polychip';
+const safeName = () => (sourceName || 'scoresmith').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_') || 'scoresmith';
 function downloadBlob(blob, filename) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -2253,6 +2293,220 @@ window.addEventListener('load', () => {
     sysLog('Choose a photo / scan / PDF of printed music, or TRY A SAMPLE SHEET');
 });
 window.addEventListener('resize', () => { sizeScope(); if (pages.length) { const z = zoomLevel; fitZoom(); zoomLevel = z; drawViewer(); } });
+
+/* =====================================================================
+   ACCURATE MODE: rokot-omr-2b, a free model made only for reading sheet
+   music, running in LM Studio on this computer. The built-in reader still
+   finds the staves; each system (one line of music) is cropped and sent to
+   the local model, and the answers are joined into one ABC tune.
+   Nothing leaves your computer and nothing costs money.
+   ===================================================================== */
+const ACC_PROMPT = 'Transcribe this staff to rokot-ABC.';
+function lsGetS(k) { try { return localStorage.getItem('scoresmith.' + k) || ''; } catch (e) { return ''; } }
+function lsSetS(k, v) { try { localStorage.setItem('scoresmith.' + k, v); } catch (e) {} }
+const accurateOn = () => $('opt-reader').value === 'accurate';
+const accUrl = () => ($('acc-url').value.trim() || 'http://localhost:1234').replace(/\/+$/, '').replace(/\/v1$/, '');
+
+function readerChanged() {
+    lsSetS('reader', $('opt-reader').value);
+    $('acc-settings').style.display = accurateOn() ? 'block' : 'none';
+    if (accurateOn() && editMode) toggleEdit();
+    if (pages.some(p => p.model)) sysLog(accurateOn()
+        ? 'Accurate mode on. Press READ THIS PAGE again to read it with rokot-omr-2b.'
+        : 'Built-in reader on. Press READ THIS PAGE again to read it with the built-in reader.');
+}
+function accSettingChanged() { lsSetS('url', $('acc-url').value.trim()); lsSetS('model', $('acc-model').value.trim()); }
+
+function accHelp(e) {
+    const m = String(e && e.message || e);
+    if (/Failed to fetch|NetworkError|Load failed|blocked/i.test(m))
+        return `Can't reach LM Studio at ${accUrl()}. In LM Studio: open the Developer tab, load rokot-omr-2b, turn on "Enable CORS", then Start Server. ` +
+            'If the browser asks to allow access to devices on your local network, allow it.';
+    return m;
+}
+
+async function testAccurate() {
+    accSettingChanged();
+    try {
+        const r = await fetch(accUrl() + '/v1/models');
+        if (!r.ok) throw new Error('LM Studio answered HTTP ' + r.status);
+        const ids = ((await r.json()).data || []).map(m => m.id);
+        const rokot = ids.find(id => /rokot/i.test(id));
+        if (rokot) { $('acc-model').value = rokot; accSettingChanged(); sysLog(`✓ LM Studio is running and ${rokot} is loaded. Accurate mode is ready.`); }
+        else sysLog(`LM Studio is running, but rokot-omr-2b isn't loaded (loaded: ${ids.join(', ') || 'nothing'}). Load it in LM Studio, then test again.`, true);
+    } catch (e) { sysLog(accHelp(e), true); }
+}
+
+// one crop per system, in the reader's straightened page coordinates
+function systemBoxes(model) {
+    const lay = Music.layout([model], $('opt-mode').value);
+    const groups = [];
+    lay.staves.forEach(s => (groups[s.system] = groups[s.system] || []).push(s.st));
+    const span = st => {
+        let top = 1e9, bot = -1e9;
+        for (let x = Math.max(0, Math.floor(st.x0)); x <= st.x1; x += 6) { top = Math.min(top, st.lines[0][x]); bot = Math.max(bot, st.lines[4][x]); }
+        return [top, bot];
+    };
+    const d = model.d;
+    const raw = groups.filter(Boolean).map(g => {
+        const ys = g.map(span);
+        return { x0: Math.min(...g.map(s => s.x0)), x1: Math.max(...g.map(s => s.x1)),
+                 top: Math.min(...ys.map(a => a[0])), bot: Math.max(...ys.map(a => a[1])) };
+    }).sort((a, b) => a.top - b.top);
+    return raw.map((b, i) => {
+        const above = i ? (raw[i - 1].bot + b.top) / 2 : 0, below = i < raw.length - 1 ? (b.bot + raw[i + 1].top) / 2 : model.H;
+        return { x0: Math.max(0, b.x0 - 1.2 * d), x1: Math.min(model.W, b.x1 + 1.2 * d),
+                 y0: Math.max(above, b.top - 4 * d, 0), y1: Math.min(below, b.bot + 4 * d, model.H) };
+    });
+}
+function cropSystem(model, box) {
+    const g = model.gray, W = model.W;
+    let mx = 0; for (let i = 0; i < g.length; i += 997) mx = Math.max(mx, g[i]);
+    const k = mx <= 1.5 ? 255 : 1;
+    const w = Math.round(box.x1 - box.x0), h = Math.round(box.y1 - box.y0);
+    const src = document.createElement('canvas'); src.width = w; src.height = h;
+    const sctx = src.getContext('2d'), img = sctx.createImageData(w, h);
+    for (let y = 0; y < h; y++) {
+        const o = (Math.round(box.y0) + y) * W + Math.round(box.x0);
+        for (let x = 0; x < w; x++) { const v = Math.max(0, Math.min(255, g[o + x] * k)), j = (y * w + x) * 4; img.data[j] = img.data[j + 1] = img.data[j + 2] = v; img.data[j + 3] = 255; }
+    }
+    sctx.putImageData(img, 0, 0);
+    const s = Math.min(2, 1400 / w), out = document.createElement('canvas');
+    out.width = Math.round(w * s); out.height = Math.round(h * s);
+    const octx = out.getContext('2d'); octx.imageSmoothingQuality = 'high'; octx.drawImage(src, 0, 0, out.width, out.height);
+    return out.toDataURL('image/png');
+}
+
+async function askRokot(dataUrl) {
+    const r = await fetch(accUrl() + '/v1/chat/completions', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            model: $('acc-model').value.trim() || 'rokot-omr-2b',
+            messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: dataUrl } }, { type: 'text', text: ACC_PROMPT }] }],
+            temperature: 0, max_tokens: 1600, stream: false
+        })
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error('LM Studio: ' + (d.error?.message || d.error || 'HTTP ' + r.status));
+    let txt = d.choices?.[0]?.message?.content || '';
+    txt = txt.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^```[a-z]*\s*/gim, '').replace(/```\s*$/gim, '').trim();
+    if (!/[A-Ga-gz]/.test(txt.replace(/^[A-Za-z]:.*$/gm, ''))) throw new Error('the model sent back no notes');
+    return txt;
+}
+
+async function accurateReadPage(i) {
+    const p = pages[i], boxes = systemBoxes(p.model);
+    p.accBoxes = boxes; p.accurate = [];
+    sysLog(`Accurate mode: sending ${boxes.length} line(s) of music to rokot-omr-2b…`);
+    for (let k = 0; k < boxes.length; k++) {
+        updateProgress(30 + 60 * k / boxes.length);
+        const t0 = performance.now();
+        const abc = await askRokot(cropSystem(p.model, boxes[k]));
+        p.accurate.push(abc);
+        sysLog(`  line ${k + 1}/${boxes.length} read in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+        await tick();
+    }
+}
+
+// join one-system tunes into one tune: same voices continue line after line
+function joinSystems(list, opts) {
+    const sysParts = list.map(abc => {
+        const head = {}, voices = []; let cur = null;
+        abc.split(/\r?\n/).forEach(raw => {
+            const line = raw.replace(/\s+$/, '');
+            if (!line.trim() || /^%/.test(line.trim())) return;
+            const f = line.match(/^([A-Za-z]):\s*(.*)$/);
+            if (f && f[1] === 'V') {
+                const id = f[2].split(/\s+/)[0];
+                cur = voices.find(v => v.id === id);
+                if (!cur) { cur = { id, decl: f[2], body: [] }; voices.push(cur); }
+                return;
+            }
+            if (f && !voices.length && !(f[1] in head)) { head[f[1]] = f[2].trim(); return; }
+            if (f && 'MLKQ'.includes(f[1])) { (cur || (cur = voices[0])).body.push(`[${f[1]}:${f[2].trim()}]`); return; }
+            if (f) return;
+            if (!cur) { cur = { id: '1', decl: '1', body: [] }; voices.push(cur); }
+            cur.body.push(line.trim());
+        });
+        let len = 0;
+        try { len = Music.parseABC(abc).totalWhole; } catch (e) {}
+        return { head, voices, len };
+    });
+    const first = sysParts.find(s => s.voices.length) || { head: {} };
+    const nV = Math.max(1, ...sysParts.map(s => s.voices.length));
+    const L = first.head.L || '1/8';
+    const Lf = (() => { const m = L.match(/(\d+)\s*\/\s*(\d+)/); return m ? +m[1] / +m[2] : 1 / 8; })();
+    const restFor = whole => {
+        if (!(whole > 0)) return '';
+        const n = whole / Lf;
+        if (Math.abs(n - Math.round(n)) < 1e-6) return 'z' + Math.round(n);
+        for (const den of [2, 4, 8, 16]) { const num = n * den; if (Math.abs(num - Math.round(num)) < 1e-6) return `z${Math.round(num)}/${den}`; }
+        return 'z' + Math.round(n);
+    };
+    const detectedQ = first.head.Q;
+    const out = ['X:1', `T:${opts.title || 'Scoresmith'}`, `M:${first.head.M || '4/4'}`, `L:${L}`,
+        `Q:${detectedQ || `1/4=${opts.tempo || 100}`}`];
+    const decls = [];
+    for (let v = 0; v < nV; v++) {
+        const src = sysParts.map(s => s.voices[v]).find(Boolean);
+        const rest = src ? src.decl.split(/\s+/).slice(1).join(' ') : '';
+        decls.push(`V:${v + 1}${rest ? ' ' + rest : (v === 1 && nV === 2 ? ' clef=bass' : '')}`);
+    }
+    if (nV > 1) out.push(...decls);
+    out.push(`K:${first.head.K || 'C'}`);
+    let prev = { M: first.head.M, L: first.head.L, K: first.head.K };
+    sysParts.forEach((s, si) => {
+        out.push(`% line ${si + 1}`);
+        const changes = ['M', 'L', 'K'].filter(k => s.head[k] && s.head[k] !== prev[k]).map(k => `[${k}:${s.head[k]}]`).join('');
+        ['M', 'L', 'K'].forEach(k => { if (s.head[k]) prev[k] = s.head[k]; });
+        for (let v = 0; v < nV; v++) {
+            if (nV > 1) out.push(`V:${v + 1}`);
+            const voice = s.voices[v];
+            let body = voice ? voice.body.join(' ') : restFor(s.len) + ' |';
+            if (!/[|\]]\s*$/.test(body)) body += ' |';
+            out.push((changes ? changes + ' ' : '') + body);
+        }
+    });
+    return { abc: out.join('\n') + '\n', detectedQ, nV };
+}
+
+function drawAccurateBoxes(p, S) {
+    vctx.lineWidth = 2;
+    p.accBoxes.forEach((b, i) => {
+        vctx.strokeStyle = 'rgba(0,200,90,0.9)'; vctx.setLineDash([8, 5]);
+        vctx.strokeRect(b.x0 * S, b.y0 * S, (b.x1 - b.x0) * S, (b.y1 - b.y0) * S);
+        vctx.setLineDash([]);
+        vctx.fillStyle = 'rgba(0,120,50,0.9)'; vctx.font = 'bold 14px monospace';
+        vctx.fillText(`LINE ${i + 1}`, b.x0 * S + 6, b.y0 * S + 16);
+    });
+}
+
+/* ---------- reverb (carried over from the old Scoresmith) ---------- */
+let reverbWetNode = null;
+function makeImpulse(ctx, secs = 2.2) {
+    const len = Math.floor(ctx.sampleRate * secs), buf = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let c = 0; c < 2; c++) { const d = buf.getChannelData(c); for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3); }
+    return buf;
+}
+function attachReverb(ctx, from, to) {
+    const conv = ctx.createConvolver(), wet = ctx.createGain();
+    conv.buffer = makeImpulse(ctx);
+    wet.gain.value = (+$('reverb').value || 0) / 100 * 0.7;
+    from.connect(conv); conv.connect(wet); wet.connect(to);
+    return wet;
+}
+
+(function initScoresmith() {
+    const r = lsGetS('reader'), u = lsGetS('url'), m = lsGetS('model');
+    if (r) $('opt-reader').value = r;
+    if (u) $('acc-url').value = u;
+    if (m) $('acc-model').value = m;
+    $('acc-settings').style.display = accurateOn() ? 'block' : 'none';
+    $('reverb').oninput = e => {
+        $('rv-val').textContent = e.target.value + '%';
+        if (reverbWetNode) reverbWetNode.gain.value = (+e.target.value) / 100 * 0.7;
+    };
+})();
 </script>
 </body>
 </html>

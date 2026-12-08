@@ -1,9 +1,9 @@
 {
   "name": "polychip-maestro",
-  "productName": "PolyChip Maestro",
+  "productName": "Scoresmith",
   "version": "1.0.0",
   "private": true,
-  "description": "PolyChip Maestro for Windows",
+  "description": "Scoresmith for Windows",
   "author": "Steve's World of Wanders",
   "main": "main.js",
   "devDependencies": {
@@ -12,7 +12,7 @@
   },
   "build": {
     "appId": "io.github.swowanders.sheetmusictochiptune",
-    "productName": "PolyChip Maestro",
+    "productName": "Scoresmith",
     "files": ["main.js", "app.json", "icon.png"],
     "extraResources": [{ "from": "www", "to": "www" }],
     "directories": { "output": "dist" },

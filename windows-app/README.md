@@ -1,4 +1,4 @@
-# Windows app (PolyChip Maestro)
+# Windows app (Scoresmith)
 
 Wraps this web app in Electron as a single portable `.exe` (no installer).
 Built on GitHub's Windows servers by `.github/workflows/android-apk.yml`
